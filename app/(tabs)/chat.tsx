@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,10 +8,18 @@ import {
   TextInput,
   Alert,
   Dimensions,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
+import { useLocalSearchParams, router } from 'expo-router';
+import * as Location from 'expo-location';
+import { useAuth } from '../../contexts/AuthContext';
+import ApiService from '../../services/api';
+import SocketService from '../../services/socket';
 
 const { width } = Dimensions.get('window');
 
@@ -19,6 +27,7 @@ interface ChatRoom {
   id: string;
   requestTitle: string;
   otherUser: {
+    id: string;
     name: string;
     age: number;
     gender: string;
@@ -37,215 +46,367 @@ interface Message {
   type: 'text' | 'image' | 'location' | 'voice';
 }
 
-export default function ChatScreen() {
-  const [chatRooms, setChatRooms] = useState<ChatRoom[]>([
-    {
-      id: '1',
-      requestTitle: 'Need help with flat tire',
-      otherUser: { name: 'Sarah', age: 28, gender: 'Female' },
-      lastMessage: 'I can help you! Where are you exactly?',
-      lastMessageTime: '2 min ago',
-      unreadCount: 2,
-      isActive: true,
-    },
-    {
-      id: '2',
-      requestTitle: 'Looking for workout partner',
-      otherUser: { name: 'Mike', age: 24, gender: 'Male' },
-      lastMessage: 'Great! Let\'s meet at the park entrance',
-      lastMessageTime: '15 min ago',
-      unreadCount: 0,
-      isActive: true,
-    },
-    {
-      id: '3',
-      requestTitle: 'Car broke down, need a ride',
-      otherUser: { name: 'Jessica', age: 32, gender: 'Female' },
-      lastMessage: 'Thanks for your help! Completed.',
-      lastMessageTime: '2 hours ago',
-      unreadCount: 0,
-      isActive: false,
-    },
-  ]);
-
-  const [selectedChat, setSelectedChat] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: '1',
-      text: 'Hi! I saw your request for help with the flat tire.',
-      timestamp: '10:30 AM',
-      isFromUser: false,
-      type: 'text',
-    },
-    {
-      id: '2',
-      text: 'Yes! I really need help. Thank you so much!',
-      timestamp: '10:31 AM',
-      isFromUser: true,
-      type: 'text',
-    },
-    {
-      id: '3',
-      text: 'I can help you! Where are you exactly?',
-      timestamp: '10:32 AM',
-      isFromUser: false,
-      type: 'text',
-    },
-    {
-      id: '4',
-      text: 'I\'m sharing my live location with you',
-      timestamp: '10:33 AM',
-      isFromUser: true,
-      type: 'location',
-    },
-  ]);
-
-  const [newMessage, setNewMessage] = useState('');
-
-  const sendMessage = () => {
-    if (newMessage.trim()) {
-      const message: Message = {
-        id: Date.now().toString(),
-        text: newMessage.trim(),
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        isFromUser: true,
-        type: 'text',
-      };
-      setMessages(prev => [...prev, message]);
-      setNewMessage('');
-    }
-  };
-
-  const shareLocation = () => {
-    Alert.alert(
-      'Share Location',
-      'Are you sure you want to share your live location?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Share',
-          onPress: () => {
-            const locationMessage: Message = {
-              id: Date.now().toString(),
-              text: 'Live location shared',
-              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              isFromUser: true,
-              type: 'location',
-            };
-            setMessages(prev => [...prev, locationMessage]);
-          },
-        },
-      ]
+const ChatList = ({ chatRooms, onSelectChat, loading }: { chatRooms: ChatRoom[], onSelectChat: (id: string) => void, loading: boolean }) => {
+  if (loading) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#667eea" />
+        <Text style={styles.loadingText}>Loading chats...</Text>
+      </View>
     );
-  };
+  }
 
-  const renderChatList = () => (
+  if (chatRooms.length === 0) {
+    return (
+      <View style={styles.emptyContainer}>
+        <Ionicons name="chatbubbles-outline" size={64} color="#8E8E93" />
+        <Text style={styles.emptyTitle}>No chats yet</Text>
+        <Text style={styles.emptySubtitle}>Accept requests to start chatting with people</Text>
+      </View>
+    );
+  }
+
+  return (
     <ScrollView style={styles.chatList} showsVerticalScrollIndicator={false}>
       {chatRooms.map((chat) => (
-        <TouchableOpacity
-          key={chat.id}
-          style={[styles.chatItem, !chat.isActive && styles.inactiveChatItem]}
-          onPress={() => setSelectedChat(chat.id)}
-        >
-          <View style={styles.avatarContainer}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{chat.otherUser.name.charAt(0)}</Text>
-            </View>
-            {chat.isActive && <View style={styles.onlineIndicator} />}
+      <TouchableOpacity
+        key={chat.id}
+        style={[styles.chatItem, !chat.isActive && styles.inactiveChatItem]}
+        onPress={() => onSelectChat(chat.id)}
+      >
+        <View style={styles.avatarContainer}>
+          <View style={styles.avatar}>
+            <Text style={styles.avatarText}>{chat.otherUser.name.charAt(0)}</Text>
           </View>
+          {chat.isActive && <View style={styles.onlineIndicator} />}
+        </View>
 
-          <View style={styles.chatDetails}>
-            <View style={styles.chatHeader}>
-              <Text style={styles.chatName}>{chat.otherUser.name}</Text>
-              <Text style={styles.chatTime}>{chat.lastMessageTime}</Text>
-            </View>
-            <Text style={styles.requestTitle}>{chat.requestTitle}</Text>
-            <Text style={styles.lastMessage} numberOfLines={1}>
-              {chat.lastMessage}
-            </Text>
+        <View style={styles.chatDetails}>
+          <View style={styles.chatHeader}>
+            <Text style={styles.chatName}>{chat.otherUser.name}</Text>
+            <Text style={styles.chatTime}>{chat.lastMessageTime}</Text>
           </View>
+          <Text style={styles.requestTitle}>{chat.requestTitle}</Text>
+          <Text style={styles.lastMessage} numberOfLines={1}>
+            {chat.lastMessage}
+          </Text>
+        </View>
 
-          {chat.unreadCount > 0 && (
-            <View style={styles.unreadBadge}>
-              <Text style={styles.unreadCount}>{chat.unreadCount}</Text>
-            </View>
-          )}
-        </TouchableOpacity>
+        {chat.unreadCount > 0 && (
+          <View style={styles.unreadBadge}>
+            <Text style={styles.unreadCount}>{chat.unreadCount}</Text>
+          </View>
+        )}
+      </TouchableOpacity>
       ))}
     </ScrollView>
   );
+};
 
-  const renderMessage = (message: Message) => (
-    <View
-      key={message.id}
-      style={[
-        styles.messageContainer,
-        message.isFromUser ? styles.userMessage : styles.otherMessage,
-      ]}
-    >
-      {message.type === 'location' ? (
-        <TouchableOpacity style={styles.locationMessage}>
-          <Ionicons name="location" size={20} color="#007AFF" />
-          <Text style={styles.locationText}>Live location shared</Text>
-          <Ionicons name="chevron-forward" size={16} color="#007AFF" />
+const ChatView = ({ chat, messages, onGoBack, onShareLocation, onSendMessage, onLoadMore, hasMoreMessages, loadingMore, scrollViewRef }: any) => {
+  const [newMessage, setNewMessage] = useState('');
+
+  const handleSend = () => {
+    if (!newMessage.trim()) return;
+    onSendMessage(newMessage.trim());
+    setNewMessage('');
+  };
+
+  return (
+    <View style={styles.chatView}>
+      {/* Chat Header */}
+      <View style={styles.chatViewHeader}>
+        <TouchableOpacity style={styles.backButton} onPress={onGoBack}>
+          <Ionicons name="arrow-back" size={24} color="white" />
         </TouchableOpacity>
-      ) : (
-        <Text style={[
-          styles.messageText,
-          message.isFromUser ? styles.userMessageText : styles.otherMessageText,
-        ]}>
-          {message.text}
-        </Text>
-      )}
-      <Text style={styles.messageTime}>{message.timestamp}</Text>
+        <View style={styles.chatViewHeaderInfo}>
+          <Text style={styles.chatViewName}>{chat.otherUser.name}</Text>
+          <Text style={styles.chatViewStatus}>
+            {chat.isActive ? 'Active now' : 'Offline'}
+          </Text>
+        </View>
+        <TouchableOpacity style={styles.locationButton} onPress={onShareLocation}>
+          <Ionicons name="location" size={24} color="white" />
+        </TouchableOpacity>
+      </View>
+
+      {/* Messages */}
+      <ScrollView
+        ref={scrollViewRef}
+        style={styles.messagesContainer}
+        showsVerticalScrollIndicator={false}
+        onScroll={onLoadMore}
+        scrollEventThrottle={16}
+      >
+        {loadingMore && <ActivityIndicator style={{ marginVertical: 20 }} size="small" color="#667eea" />}
+        {!hasMoreMessages && messages.length > 0 && <Text style={styles.noMoreMessagesText}>Beginning of conversation</Text>}
+        {messages.map((msg: Message) => <MessageItem key={msg.id} message={msg} />)}
+      </ScrollView>
+
+      {/* Message Input */}
+      <View style={styles.messageInputContainer}>
+        <TextInput style={styles.messageInput} placeholder="Type a message..." value={newMessage} onChangeText={setNewMessage} multiline />
+        <TouchableOpacity style={styles.sendButton} onPress={handleSend}>
+          <Ionicons name="send" size={24} color="white" />
+        </TouchableOpacity>
+      </View>
     </View>
   );
+};
 
-  const renderChatView = () => {
-    const currentChat = chatRooms.find(chat => chat.id === selectedChat);
-    if (!currentChat) return null;
+const MessageItem = ({ message }: { message: Message }) => (
+  <View style={[styles.messageContainer, message.isFromUser ? styles.userMessage : styles.otherMessage]}>
+    {message.type === 'location' ? (
+      <TouchableOpacity style={styles.locationMessage}>
+        <Ionicons name="location" size={20} color="#007AFF" />
+        <Text style={styles.locationText}>Live location shared</Text>
+        <Ionicons name="chevron-forward" size={16} color="#007AFF" />
+      </TouchableOpacity>
+    ) : (
+      <Text style={[styles.messageText, message.isFromUser ? styles.userMessageText : styles.otherMessageText]}>
+        {message.text}
+      </Text>
+    )}
+    <Text style={styles.messageTime}>{message.timestamp}</Text>
+  </View>
+);
 
-    return (
-      <View style={styles.chatView}>
-        {/* Chat Header */}
-        <View style={styles.chatViewHeader}>
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={() => setSelectedChat(null)}
-          >
-            <Ionicons name="arrow-back" size={24} color="white" />
-          </TouchableOpacity>
-          <View style={styles.chatViewHeaderInfo}>
-            <Text style={styles.chatViewName}>{currentChat.otherUser.name}</Text>
-            <Text style={styles.chatViewStatus}>
-              {currentChat.isActive ? 'Active now' : 'Last seen 2 hours ago'}
-            </Text>
-          </View>
-          <TouchableOpacity style={styles.locationButton} onPress={shareLocation}>
-            <Ionicons name="location" size={24} color="white" />
-          </TouchableOpacity>
-        </View>
+export default function ChatScreen() {
+  const { user } = useAuth();
+  const params = useLocalSearchParams();
+  const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
+  const [selectedChat, setSelectedChat] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [sendingMessage, setSendingMessage] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasMoreMessages, setHasMoreMessages] = useState(true);
 
-        {/* Messages */}
-        <ScrollView style={styles.messagesContainer} showsVerticalScrollIndicator={false}>
-          {messages.map(renderMessage)}
-        </ScrollView>
+  const currentPageRef = useRef(1);
 
-        {/* Message Input */}
-        <View style={styles.messageInputContainer}>
-          <TextInput
-            style={styles.messageInput}
-            placeholder="Type a message..."
-            value={newMessage}
-            onChangeText={setNewMessage}
-            multiline
-          />
-          <TouchableOpacity style={styles.sendButton} onPress={sendMessage}>
-            <Ionicons name="send" size={24} color="white" />
-          </TouchableOpacity>
-        </View>
-      </View>
-    );
+  const scrollViewRef = useRef<ScrollView>(null);
+  
+  useEffect(() => {
+    if (user) {
+      loadChatRooms();
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (selectedChat) {
+      // Clear the param from the URL so it doesn't stick on back navigation
+      if (params.chatId) {
+        router.setParams({ chatId: undefined });
+      }
+      // Reset pagination and load initial messages
+      setMessages([]);
+      setPage(1);
+      currentPageRef.current = 1;
+      setHasMoreMessages(true);
+      loadMessages(selectedChat, 1);
+    } else {
+      loadChatRooms();
+    }
+  }, [selectedChat]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const handleMessageReceived = (data: any) => {
+      if (data.chatId === selectedChat) {
+        const newMessage: Message = {
+          id: data.id,
+          text: data.text,
+          timestamp: new Date(data.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isFromUser: data.isFromUser,
+          type: data.type || 'text',
+        };
+        setMessages(prev => {
+          // Double-check for duplicates to prevent race conditions
+          if (prev.some((m: Message) => m.id === newMessage.id)) return prev;
+          return [...prev, newMessage];
+        });
+      }
+      // Update chat room with new message
+      setChatRooms(prev => prev.map(chat => 
+        chat.id === data.chatId 
+          ? {
+              ...chat,
+              lastMessage: data.text,
+              lastMessageTime: 'now',
+              unreadCount: data.isFromUser ? chat.unreadCount : (chat.unreadCount || 0) + 1
+            }
+          : chat
+      ));
+    };
+
+    const handleUserStatusUpdate = (data: any) => {
+      setChatRooms(prev => prev.map(chat => ({
+        ...chat,
+        isActive: data.users.some((u: any) => u.userId === chat.otherUser.id && u.isOnline)
+      })));
+    };
+
+    SocketService.on('messageReceived', handleMessageReceived);
+    SocketService.on('userStatusUpdate', handleUserStatusUpdate);
+
+    // Cleanup function to remove listeners
+    return () => {
+      SocketService.off('messageReceived', handleMessageReceived);
+      SocketService.off('userStatusUpdate', handleUserStatusUpdate);
+    };
+  }, [user, selectedChat]); // Re-run if selectedChat changes to get the correct closure
+
+  const loadChatRooms = async () => {
+    try {
+      setLoading(true);
+      const response = await ApiService.getChats();
+      const chats = response?.data?.chats || [];
+      
+      const formattedChats = chats.map((chat: any) => ({
+        id: chat.id,
+        requestTitle: chat.requestTitle,
+        otherUser: {
+          id: chat.otherUser._id,
+          name: chat.otherUser.name,
+          age: chat.otherUser.age,
+          gender: chat.otherUser.gender,
+        },
+        lastMessage: chat.lastMessage,
+        lastMessageTime: chat.lastMessageTime ? new Date(chat.lastMessageTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '',
+        unreadCount: chat.unreadCount,
+        isActive: chat.isActive,
+      }));
+
+      // Deduplicate chats by ID to prevent duplicate key warnings
+      const uniqueChats = formattedChats.filter((chat: ChatRoom, index: number, self: ChatRoom[]) => 
+        index === self.findIndex((c: ChatRoom) => c.id === chat.id)
+      );      setChatRooms(uniqueChats);
+
+      const chatIdFromParams = params.chatId;
+      if (chatIdFromParams && typeof chatIdFromParams === 'string' && uniqueChats.some((c: ChatRoom) => c.id === chatIdFromParams)) {
+        setSelectedChat(chatIdFromParams);
+      }
+    } catch (error) {
+      console.error('Error loading chat rooms:', error);
+      Alert.alert('Error', 'Failed to load chats');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadMessages = async (chatId: string, pageToLoad: number) => {
+    if (loadingMore || !hasMoreMessages) return;
+
+    try {
+      setLoadingMore(true);
+      const response = await ApiService.getChat(chatId, { page: pageToLoad, limit: 20 });
+      const chat = response?.data?.chat;
+      
+      const newMessages = chat.messages?.map((msg: any) => ({
+        id: msg.id,
+        text: msg.text,
+        timestamp: new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        isFromUser: msg.isFromUser,
+        type: 'text',
+      })) || [];
+
+      if (newMessages.length > 0) {
+        setMessages(prev => {
+          // Filter out any messages that already exist to prevent duplicates
+          const filteredNewMessages = newMessages.filter((newMsg: Message) => 
+            !prev.some((existingMsg: Message) => existingMsg.id === newMsg.id)
+          );
+          return [...filteredNewMessages, ...prev];
+        });
+        setPage(pageToLoad + 1);
+        currentPageRef.current = pageToLoad + 1;
+      } else {
+        setHasMoreMessages(false);
+      }
+      
+      // Mark messages as read
+      await ApiService.markMessagesAsRead(chatId);
+    } catch (error) {
+      console.error('Error loading messages:', error);
+      Alert.alert('Error', 'Failed to load messages');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const handleLoadMore = ({ nativeEvent }: any) => {
+    const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+    const isCloseToTop = contentOffset.y < 50;
+
+    if (isCloseToTop && !loadingMore && hasMoreMessages && selectedChat) {
+      loadMessages(selectedChat, currentPageRef.current);
+    }
+  };
+
+  const sendMessage = async (messageText: string) => {
+    if (!messageText || !selectedChat || sendingMessage) return;
+
+    setSendingMessage(true);
+
+    try {
+      // The message will be added to the state via the socket listener
+      await ApiService.sendMessage(selectedChat, {
+        text: messageText,
+        type: 'text'
+      });
+
+    } catch (error) {
+      console.error('Error sending message:', error);
+      Alert.alert('Error', 'Failed to send message');
+    } finally {
+      setSendingMessage(false);
+    }
+  };
+
+  const sendLocationMessage = async () => {
+    if (!selectedChat) return;
+    try {
+      const currentLocation = await Location.getCurrentPositionAsync({});
+      await ApiService.sendMessage(selectedChat, {
+        text: 'Live location shared',
+        type: 'location',
+        location: {
+          coordinates: [currentLocation.coords.longitude, currentLocation.coords.latitude]
+        }
+      });
+    } catch (error) {
+      console.error('Error sending location message:', error);
+      Alert.alert('Error', 'Failed to share location');
+    }
+  };
+
+  const shareLocation = async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Denied', 'Location permission is required to share location');
+        return;
+      }
+
+      Alert.alert(
+        'Share Location',
+        'Are you sure you want to share your live location?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Share',
+            onPress: async () => {
+              await sendLocationMessage();
+            },
+          },
+        ]
+      );
+    } catch (error) {
+      console.error('Error requesting location permission:', error);
+      Alert.alert('Error', 'Could not access location');
+    }
   };
 
   return (
@@ -253,34 +414,50 @@ export default function ChatScreen() {
       <StatusBar style="light" />
       {selectedChat ? (
         <>
-          <LinearGradient
-            colors={['#FF6B6B', '#4ECDC4']}
-            style={styles.chatViewHeaderGradient}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : "height"}
+            keyboardVerticalOffset={Platform.OS === "ios" ? 64 : 0}
           >
-            {renderChatView()}
-          </LinearGradient>
+            <LinearGradient
+              colors={['#FF6B6B', '#4ECDC4']}
+              style={styles.chatViewHeaderGradient}
+            >
+              <ChatView
+                chat={chatRooms.find(c => c.id === selectedChat)}
+                messages={messages}
+                onGoBack={() => setSelectedChat(null)}
+                onShareLocation={shareLocation}
+                onSendMessage={sendMessage}
+                onLoadMore={handleLoadMore}
+                hasMoreMessages={hasMoreMessages}
+                loadingMore={loadingMore}
+                scrollViewRef={scrollViewRef}
+              />
+            </LinearGradient>
+          </KeyboardAvoidingView>
         </>
       ) : (
         <>
-          <LinearGradient
-            colors={['#667eea', '#764ba2']}
-            style={styles.header}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-          >
-            <View style={styles.headerContent}>
-              <Text style={styles.headerTitle}>Chats</Text>
-              <Text style={styles.headerSubtitle}>
-                {chatRooms.filter(chat => chat.isActive).length} active conversations
-              </Text>
-            </View>
-          </LinearGradient>
-          {renderChatList()}
+            <LinearGradient
+              colors={['#667eea', '#764ba2']}
+              style={styles.header}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+            >
+              <View style={styles.headerContent}>
+                <Text style={styles.headerTitle}>Chats</Text>
+                <Text style={styles.headerSubtitle}>
+                  {chatRooms.filter(chat => chat.isActive).length} active conversations
+                </Text>
+              </View>
+            </LinearGradient>
+            <ChatList chatRooms={chatRooms} onSelectChat={setSelectedChat} loading={loading} />
         </>
       )}
     </View>
   );
-}
+};
 
 const styles = StyleSheet.create({
   container: {
@@ -406,6 +583,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 20,
+
     paddingVertical: 16,
   },
   backButton: {
@@ -504,5 +682,55 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 12,
     marginLeft: 12,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingTop: 100,
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#8E8E93',
+  },
+  emptyContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingTop: 100,
+    paddingHorizontal: 40,
+  },
+  emptyTitle: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#1C1C1E',
+    marginTop: 24,
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 16,
+    color: '#8E8E93',
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  noMoreMessagesText: {
+    textAlign: 'center',
+    color: '#8E8E93',
+    marginVertical: 20,
+    fontSize: 12,
+  },
+  loadMoreButton: {
+    backgroundColor: '#667eea',
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 20,
+    alignSelf: 'center',
+    marginVertical: 10,
+  },
+  loadMoreText: {
+    color: 'white',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

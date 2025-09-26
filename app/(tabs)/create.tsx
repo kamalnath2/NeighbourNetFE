@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useContext } from 'react';
 import {
   View,
   Text,
@@ -9,16 +9,22 @@ import {
   Alert,
   Platform,
   Dimensions,
+  ActivityIndicator,
+  Image,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import * as ImagePicker from 'expo-image-picker';
 import { StatusBar } from 'expo-status-bar';
 import Slider from '@react-native-community/slider';
+import { useAuth } from '../../contexts/AuthContext';
+import ApiService from '../../services/api';
+import LocationService from '../../services/location';
+import ImageService from '../../services/image';
 
 const { width } = Dimensions.get('window');
 
 export default function CreateRequestScreen() {
+  const { user } = useAuth();
   const [requestType, setRequestType] = useState<'emergency' | 'help' | 'social'>('help');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -28,6 +34,29 @@ export default function CreateRequestScreen() {
   const [ageRange, setAgeRange] = useState({ min: 18, max: 65 });
   const [genderFilter, setGenderFilter] = useState<'all' | 'male' | 'female'>('all');
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [location, setLocation] = useState<{latitude: number, longitude: number} | null>(null);
+
+  React.useEffect(() => {
+    getCurrentLocation();
+  }, []);
+
+  const getCurrentLocation = async () => {
+    try {
+      const currentLocation = await LocationService.getCurrentLocation();
+      if (currentLocation) {
+        setLocation({
+          latitude: currentLocation.latitude,
+          longitude: currentLocation.longitude,
+        });
+      } else {
+        Alert.alert('Error', 'Could not get your location');
+      }
+    } catch (error) {
+      console.error('Error getting location:', error);
+      Alert.alert('Error', 'Could not get your location');
+    }
+  };
 
   const requestTypes = [
     { type: 'emergency', label: 'Emergency', icon: 'warning', color: '#FF3B30' },
@@ -42,53 +71,91 @@ export default function CreateRequestScreen() {
   ];
 
   const handleImagePicker = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
-      allowsEditing: true,
-      aspect: [4, 3],
-      quality: 1,
-    });
-
-    if (!result.canceled) {
-      setAttachments(prev => [...prev, result.assets[0].uri]);
+    try {
+      ImageService.showImagePickerOptions(async (imageData: any) => {
+        if (imageData) {
+          try {
+            const imageUrl = await ImageService.uploadImage(imageData, 'request');
+            if (imageUrl) {
+              setAttachments(prev => [...prev, imageUrl]);
+              Alert.alert('Success', 'Image attached successfully!');
+            }
+          } catch (error) {
+            console.error('Upload error:', error);
+            Alert.alert('Error', 'Failed to upload image');
+          }
+        }
+      });
+    } catch (error) {
+      console.error('Error selecting image:', error);
+      Alert.alert('Error', 'Failed to select image');
     }
   };
 
-  const handleCameraPicker = async () => {
-    const result = await ImagePicker.launchCameraAsync({
-      allowsEditing: true,
-      aspect: [4, 3],
-      quality: 1,
-    });
-
-    if (!result.canceled) {
-      setAttachments(prev => [...prev, result.assets[0].uri]);
-    }
-  };
-
-  const handleSubmit = () => {
-    if (!title.trim() || !description.trim()) {
-      Alert.alert('Error', 'Please fill in all required fields');
+  const handleSubmit = async () => {
+    if (title.trim().length < 5) {
+      Alert.alert('Error', 'Title must be at least 5 characters long.');
       return;
     }
 
-    const requestData = {
-      type: requestType,
-      title,
-      description,
-      radius,
-      maxRecipients,
-      maxAcceptors,
-      ageRange,
-      genderFilter,
-      attachments,
-    };
+    if (description.trim().length < 10) {
+      Alert.alert('Error', 'Description must be at least 10 characters long.');
+      return;
+    }
 
-    Alert.alert(
-      'Request Created',
-      `Your ${requestType} request has been sent to nearby users!`,
-      [{ text: 'OK', onPress: () => resetForm() }]
-    );
+    if (!title.trim() || !description.trim()) {
+      Alert.alert('Error', 'Please fill in title and description.');
+      return;
+    }
+
+    if (!location) {
+      Alert.alert('Error', 'Location is required to create a request');
+      return;
+    }
+
+    if (!user) {
+      Alert.alert('Error', 'You must be logged in to create a request');
+      return;
+    }
+
+    // Prompt for address if not available (for demo, use a placeholder)
+    let address = 'Unknown address';
+    // If you have a way to get address from location, use it here
+
+    setLoading(true);
+
+    try {
+      const requestData = {
+        type: requestType,
+        title,
+        description,
+        coordinates: [location.longitude, location.latitude],
+        address,
+        radius, // radius in km, backend expects 1-50
+        maxAcceptors,
+        filters: {
+          ageRange,
+          genderFilter: genderFilter === 'all' ? 'all' : genderFilter,
+          maxRecipients,
+        },
+        attachments: attachments.length > 0 ? attachments : [],
+      };
+
+      const newRequest = await ApiService.createRequest(requestData);
+
+      if (newRequest) {
+        Alert.alert(
+          'Request Created',
+          `Your ${requestType} request has been sent to nearby users!`,
+          [{ text: 'OK', onPress: () => resetForm() }]
+        );
+      }
+    } catch (error) {
+      console.error('Error creating request:', error);
+      Alert.alert('Error', 'Failed to create request. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const resetForm = () => {
@@ -181,15 +248,31 @@ export default function CreateRequestScreen() {
               <Ionicons name="image" size={24} color="#667eea" />
               <Text style={styles.attachmentButtonText}>Photo</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.attachmentButton} onPress={handleCameraPicker}>
-              <Ionicons name="camera" size={24} color="#667eea" />
-              <Text style={styles.attachmentButtonText}>Camera</Text>
-            </TouchableOpacity>
             <TouchableOpacity style={styles.attachmentButton}>
               <Ionicons name="mic" size={24} color="#667eea" />
               <Text style={styles.attachmentButtonText}>Voice</Text>
             </TouchableOpacity>
           </View>
+          
+          {/* Show attached images */}
+          {attachments.length > 0 && (
+            <View style={styles.attachmentPreview}>
+              <Text style={styles.attachmentPreviewLabel}>Attached Images:</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                {attachments.map((uri, index) => (
+                  <View key={index} style={styles.attachmentItem}>
+                    <Image source={{ uri }} style={styles.attachmentImage} />
+                    <TouchableOpacity
+                      style={styles.removeAttachment}
+                      onPress={() => setAttachments(prev => prev.filter((_, i) => i !== index))}
+                    >
+                      <Ionicons name="close-circle" size={24} color="#FF3B30" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </ScrollView>
+            </View>
+          )}
         </View>
 
         {/* Filters */}
@@ -208,7 +291,6 @@ export default function CreateRequestScreen() {
               step={1}
               minimumTrackTintColor="#667eea"
               maximumTrackTintColor="#E5E5EA"
-              thumbStyle={{ backgroundColor: '#667eea' }}
             />
           </View>
 
@@ -276,15 +358,25 @@ export default function CreateRequestScreen() {
 
         {/* Submit Button */}
         <View style={styles.submitContainer}>
-          <TouchableOpacity style={styles.submitButton} onPress={handleSubmit}>
+          <TouchableOpacity 
+            style={[styles.submitButton, loading && styles.submitButtonDisabled]} 
+            onPress={handleSubmit}
+            disabled={loading}
+          >
             <LinearGradient
-              colors={['#667eea', '#764ba2']}
+              colors={loading ? ['#999', '#666'] : ['#667eea', '#764ba2']}
               style={styles.submitGradient}
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
             >
-              <Ionicons name="send" size={24} color="white" />
-              <Text style={styles.submitButtonText}>Send Request</Text>
+              {loading ? (
+                <ActivityIndicator size="small" color="white" />
+              ) : (
+                <Ionicons name="send" size={24} color="white" />
+              )}
+              <Text style={styles.submitButtonText}>
+                {loading ? 'Creating...' : 'Send Request'}
+              </Text>
             </LinearGradient>
           </TouchableOpacity>
         </View>
@@ -438,5 +530,34 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     marginLeft: 12,
+  },
+  submitButtonDisabled: {
+    opacity: 0.6,
+  },
+  attachmentPreview: {
+    marginTop: 16,
+  },
+  attachmentPreviewLabel: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1C1C1E',
+    marginBottom: 8,
+  },
+  attachmentItem: {
+    marginRight: 12,
+    position: 'relative',
+  },
+  attachmentImage: {
+    width: 80,
+    height: 80,
+    borderRadius: 8,
+    backgroundColor: '#F2F2F7',
+  },
+  removeAttachment: {
+    position: 'absolute',
+    top: -8,
+    right: -8,
+    backgroundColor: 'white',
+    borderRadius: 12,
   },
 });

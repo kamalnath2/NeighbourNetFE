@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -16,6 +16,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { router } from 'expo-router';
 import { Picker } from '@react-native-picker/picker';
+import { useAuth } from '@/contexts/AuthContext';
 
 const { width, height } = Dimensions.get('window');
 
@@ -29,12 +30,26 @@ export default function SignUpScreen() {
     gender: 'male',
     phone: '',
   });
-  const [isLoading, setIsLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+  const { register, isLoading, error, isAuthenticated, clearError } = useAuth();
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      router.replace('/(tabs)');
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (error) {
+      Alert.alert('Registration Error', error);
+      clearError();
+    }
+  }, [error]);
+
   const handleSignUp = async () => {
-    const { name, email, password, confirmPassword, age, phone } = formData;
+    const { name, email, password, confirmPassword, age, phone, gender } = formData;
 
     if (!name || !email || !password || !age || !phone) {
       Alert.alert('Error', 'Please fill in all fields');
@@ -51,17 +66,23 @@ export default function SignUpScreen() {
       return;
     }
 
-    setIsLoading(true);
-    
-    // Simulate API call
-    setTimeout(() => {
-      setIsLoading(false);
+    const userData = {
+      name,
+      email,
+      password,
+      phone,
+      age: parseInt(age),
+      gender
+    };
+
+    const result = await register(userData);
+    if (result.success) {
       Alert.alert(
         'Success',
-        'Account created successfully! Please verify your email.',
-        [{ text: 'OK', onPress: () => router.replace('/auth/login') }]
+        'Account created successfully!',
+        [{ text: 'OK', onPress: () => router.replace('/(tabs)') }]
       );
-    }, 2000);
+    }
   };
 
   const handleLogin = () => {

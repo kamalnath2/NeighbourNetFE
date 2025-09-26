@@ -1,19 +1,23 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
-  TouchableOpacity,
   TextInput,
-  Alert,
+  TouchableOpacity,
+  ScrollView,
   Switch,
+  Alert,
+  ActivityIndicator,
   Dimensions,
+  Image,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
-import * as ImagePicker from 'expo-image-picker';
+import { useAuth } from '@/contexts/AuthContext';
+import ApiService from '@/services/api';
+import ImageService from '@/services/image';
 
 const { width } = Dimensions.get('window');
 
@@ -25,20 +29,24 @@ interface UserProfile {
   phone: string;
   email: string;
   location: string;
+  profileImage?: string;
 }
 
 export default function ProfileScreen() {
+  const { user, logout } = useAuth();
   const [profile, setProfile] = useState<UserProfile>({
-    name: 'John Doe',
-    age: 28,
-    gender: 'male',
-    bio: 'Always ready to help others in need. Available for emergencies and social activities.',
-    phone: '+1 (555) 123-4567',
-    email: 'john.doe@email.com',
-    location: 'New York, NY',
+    name: '',
+    age: 0,
+    gender: 'other',
+    bio: '',
+    phone: '',
+    email: '',
+    location: '',
   });
 
   const [isEditing, setIsEditing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [settings, setSettings] = useState({
     emergencyNotifications: true,
     helpNotifications: true,
@@ -48,29 +56,124 @@ export default function ProfileScreen() {
     showGender: true,
   });
 
-  const [stats] = useState({
-    requestsSent: 15,
-    requestsAccepted: 32,
-    helpfulRating: 4.8,
-    responseTime: '2 min',
+  const [stats, setStats] = useState({
+    requestsSent: 0,
+    requestsAccepted: 0,
+    helpfulRating: 0,
+    responseTime: '0 min',
   });
 
-  const handleSave = () => {
-    setIsEditing(false);
-    Alert.alert('Success', 'Profile updated successfully!');
+  useEffect(() => {
+    if (user) {
+      loadProfile();
+      loadUserStats();
+    }
+  }, [user]);
+
+  const loadProfile = async () => {
+    try {
+      setLoading(true);
+      const response = await ApiService.getUserProfile();
+      const userProfile = response?.data?.user || {};
+      
+      setProfile({
+        name: userProfile.name || '',
+        age: userProfile.age || 0,
+        gender: userProfile.gender || 'other',
+        bio: userProfile.bio || '',
+        phone: userProfile.phone || '',
+        email: userProfile.email || '',
+        location: userProfile.location ? 
+          `${userProfile.location.city || ''}, ${userProfile.location.state || ''}`.replace(', ', ', ').replace(/^, |, $/g, '') : 
+          '',
+      });
+
+      if (userProfile.settings) {
+        setSettings({
+          emergencyNotifications: userProfile.settings.emergencyNotifications ?? true,
+          helpNotifications: userProfile.settings.helpNotifications ?? true,
+          socialNotifications: userProfile.settings.socialNotifications ?? false,
+          locationSharing: userProfile.settings.locationSharing ?? true,
+          showAge: userProfile.settings.showAge ?? true,
+          showGender: userProfile.settings.showGender ?? true,
+        });
+      }
+    } catch (error) {
+      console.error('Error loading profile:', error);
+      Alert.alert('Error', 'Failed to load profile');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadUserStats = async () => {
+    try {
+      const response = await ApiService.getUserStats();
+      const userStats = response?.data?.stats || {};
+      setStats({
+        requestsSent: userStats.requestsCreated || 0,
+        requestsAccepted: userStats.requestsAccepted || 0,
+        helpfulRating: userStats.averageRating || 0,
+        responseTime: userStats.averageResponseTime ? `${userStats.averageResponseTime} min` : '0 min',
+      });
+    } catch (error) {
+      console.error('Error loading stats:', error);
+    }
+  };
+
+  const handleSave = async () => {
+    if (!profile.name.trim()) {
+      Alert.alert('Error', 'Name is required');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const updateData = {
+        name: profile.name,
+        age: profile.age,
+        gender: profile.gender,
+        bio: profile.bio,
+        phone: profile.phone,
+        location: profile.location,
+      };
+
+      const settingsData = {
+        ...settings
+      };
+
+      await ApiService.updateUserProfile(updateData);
+      await ApiService.updateUserSettings(settingsData);
+      
+      setIsEditing(false);
+      Alert.alert('Success', 'Profile updated successfully!');
+      loadProfile(); // Reload to ensure sync
+    } catch (error) {
+      console.error('Error saving profile:', error);
+      Alert.alert('Error', 'Failed to update profile');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleImagePicker = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 1,
+    ImageService.showImagePickerOptions(async (imageData: any) => {
+      try {
+        setSaving(true);
+        const imageUrl = await ImageService.uploadProfileImage(imageData);
+        
+        // Update local profile state
+        setProfile(prev => ({ ...prev, profileImage: imageUrl }));
+        
+        Alert.alert('Success', 'Profile photo updated successfully!');
+        loadProfile(); // Reload to sync with server
+      } catch (error) {
+        console.error('Error uploading profile image:', error);
+        Alert.alert('Error', 'Failed to update profile photo');
+      } finally {
+        setSaving(false);
+      }
     });
-
-    if (!result.canceled) {
-      Alert.alert('Success', 'Profile photo updated!');
-    }
   };
 
   const renderEditableField = (
@@ -149,15 +252,28 @@ export default function ProfileScreen() {
         </View>
 
         <TouchableOpacity
-          style={styles.editButton}
+          style={[styles.editButton, saving && styles.editButtonDisabled]}
           onPress={isEditing ? handleSave : () => setIsEditing(true)}
+          disabled={saving}
         >
-          <Ionicons name={isEditing ? 'checkmark' : 'pencil'} size={20} color="white" />
-          <Text style={styles.editButtonText}>{isEditing ? 'Save' : 'Edit'}</Text>
+          {saving ? (
+            <ActivityIndicator size="small" color="white" />
+          ) : (
+            <Ionicons name={isEditing ? 'checkmark' : 'pencil'} size={20} color="white" />
+          )}
+          <Text style={styles.editButtonText}>
+            {saving ? 'Saving...' : isEditing ? 'Save' : 'Edit'}
+          </Text>
         </TouchableOpacity>
       </LinearGradient>
 
-      <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
+      {loading ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#667eea" />
+          <Text style={styles.loadingText}>Loading profile...</Text>
+        </View>
+      ) : (
+        <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
         {/* Stats Section */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>Activity Stats</Text>
@@ -246,13 +362,30 @@ export default function ProfileScreen() {
             <Ionicons name="chevron-forward" size={20} color="#C7C7CC" />
           </TouchableOpacity>
 
-          <TouchableOpacity style={[styles.actionButton, styles.dangerButton]}>
+          <TouchableOpacity 
+            style={[styles.actionButton, styles.dangerButton]}
+            onPress={() => {
+              Alert.alert(
+                'Sign Out',
+                'Are you sure you want to sign out?',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  { 
+                    text: 'Sign Out', 
+                    style: 'destructive',
+                    onPress: logout
+                  }
+                ]
+              );
+            }}
+          >
             <Ionicons name="log-out" size={24} color="#FF3B30" />
             <Text style={[styles.actionButtonText, { color: '#FF3B30' }]}>Sign Out</Text>
             <Ionicons name="chevron-forward" size={20} color="#C7C7CC" />
           </TouchableOpacity>
         </View>
       </ScrollView>
+      )}
     </View>
   );
 }
@@ -447,5 +580,19 @@ const styles = StyleSheet.create({
     color: '#1C1C1E',
     flex: 1,
     marginLeft: 16,
+  },
+  editButtonDisabled: {
+    opacity: 0.6,
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingTop: 100,
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#8E8E93',
   },
 });

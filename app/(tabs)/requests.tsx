@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -6,10 +6,16 @@ import {
   ScrollView,
   TouchableOpacity,
   Dimensions,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
+import { router } from 'expo-router';
+import { useAuth } from '../../contexts/AuthContext';
+import ApiService from '../../services/api';
+import SocketService from '../../services/socket';
 
 const { width } = Dimensions.get('window');
 
@@ -26,68 +32,197 @@ interface UserRequest {
 }
 
 export default function RequestsScreen() {
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState<'sent' | 'received'>('sent');
-  
-  const sentRequests: UserRequest[] = [
-    {
-      id: '1',
-      title: 'Need help moving furniture',
-      description: 'Looking for someone to help me move a couch and dining table to my new apartment.',
-      type: 'help',
-      status: 'active',
-      createdAt: '2 hours ago',
-      acceptedBy: 2,
-      maxAcceptors: 3,
-      responses: 5,
-    },
-    {
-      id: '2',
-      title: 'Medical Emergency',
-      description: 'Someone has fallen and needs immediate assistance.',
-      type: 'emergency',
-      status: 'completed',
-      createdAt: '1 day ago',
-      acceptedBy: 3,
-      maxAcceptors: 3,
-      responses: 8,
-    },
-    {
-      id: '3',
-      title: 'Looking for tennis partner',
-      description: 'Anyone interested in playing tennis this evening?',
-      type: 'social',
-      status: 'expired',
-      createdAt: '3 days ago',
-      acceptedBy: 0,
-      maxAcceptors: 2,
-      responses: 3,
-    },
-  ];
+  const [sentRequests, setSentRequests] = useState<UserRequest[]>([]);
+  const [receivedRequests, setReceivedRequests] = useState<UserRequest[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  const receivedRequests: UserRequest[] = [
-    {
-      id: '4',
-      title: 'Car broke down, need a ride',
-      description: 'My car broke down and I need a ride to the nearest gas station.',
-      type: 'help',
-      status: 'accepted',
-      createdAt: '30 min ago',
-      acceptedBy: 1,
-      maxAcceptors: 1,
-      responses: 4,
-    },
-    {
-      id: '5',
-      title: 'Lost dog - help needed',
-      description: 'My golden retriever got lost near the park. Please help me find him.',
-      type: 'help',
-      status: 'active',
-      createdAt: '1 hour ago',
-      acceptedBy: 0,
-      maxAcceptors: 5,
-      responses: 2,
-    },
-  ];
+  useEffect(() => {
+    if (user) {
+      loadRequests();
+    }
+  }, [user, activeTab]);
+
+  // Real-time socket listeners
+  useEffect(() => {
+    if (user) {
+      // Listen for new nearby requests
+      SocketService.on('newNearbyRequest', (requestData: any) => {
+        console.log('New nearby request received:', requestData);
+        
+        // Refresh received requests if on that tab
+        if (activeTab === 'received') {
+          loadRequests();
+        }
+      });
+
+      // Listen for request status updates
+      SocketService.on('requestStatusUpdate', (data: any) => {
+        console.log('Request status updated:', data);
+        
+        // Update local state
+        if (activeTab === 'sent') {
+          setSentRequests(prev => 
+            prev.map(req => 
+              req.id === data.requestId 
+                ? { ...req, status: data.status, acceptedBy: data.acceptedCount || req.acceptedBy }
+                : req
+            )
+          );
+        } else {
+          setReceivedRequests(prev => 
+            prev.map(req => 
+              req.id === data.requestId 
+                ? { ...req, status: data.status, acceptedBy: data.acceptedCount || req.acceptedBy }
+                : req
+            )
+          );
+        }
+        
+        // Log status updates
+        if (data.status === 'accepted' || data.status === 'completed') {
+          console.log(`Request ${data.requestId} has been ${data.status}`);
+        }
+      });
+
+      // Listen for new responses
+      SocketService.on('newResponse', (data: any) => {
+        console.log('New response received:', data);
+        
+        // Update response count in local state
+        if (activeTab === 'sent') {
+          setSentRequests(prev => 
+            prev.map(req => 
+              req.id === data.requestId 
+                ? { ...req, responses: req.responses + 1 }
+                : req
+            )
+          );
+        }
+        
+        // Log new response
+        console.log(`New response received for request ${data.requestId}`);
+      });
+
+      return () => {
+        // Clean up listeners
+        SocketService.off('newNearbyRequest');
+        SocketService.off('requestStatusUpdate');
+        SocketService.off('newResponse');
+      };
+    }
+  }, [user, activeTab]);
+
+  const loadRequests = async () => {
+    try {
+      setLoading(true);
+      
+      if (activeTab === 'sent') {
+        // Load user's own requests
+        const response = await ApiService.getMyRequests();
+        const requests = response?.data?.requests || [];
+        const formattedRequests = requests.map((req: any) => ({
+          id: req._id,
+          title: req.title,
+          description: req.description,
+          type: req.type,
+          status: req.status,
+          createdAt: formatTimeAgo(req.createdAt),
+          acceptedBy: req.acceptedBy?.length || 0,
+          maxAcceptors: req.maxAcceptors || 5,
+          responses: req.responses?.length || 0,
+        }));
+        setSentRequests(formattedRequests);
+      } else {
+        // Load requests user has accepted or can accept
+        const response = await ApiService.getAcceptedRequests();
+        const acceptedRequests = response?.data?.requests || [];
+        const formattedRequests = acceptedRequests.map((req: any) => ({
+          id: req._id,
+          title: req.title,
+          description: req.description,
+          type: req.type,
+          status: req.status,
+          createdAt: formatTimeAgo(req.createdAt),
+          acceptedBy: req.acceptedBy?.length || 0,
+          maxAcceptors: req.maxAcceptors || 5,
+          responses: req.responses?.length || 0,
+        }));
+        setReceivedRequests(formattedRequests);
+      }
+    } catch (error) {
+      console.error('Error loading requests:', error);
+      Alert.alert('Error', 'Failed to load requests');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const formatTimeAgo = (dateString: string) => {
+    const now = new Date();
+    const date = new Date(dateString);
+    const diffInMinutes = Math.floor((now.getTime() - date.getTime()) / (1000 * 60));
+    
+    if (diffInMinutes < 1) return 'just now';
+    if (diffInMinutes < 60) return `${diffInMinutes} min ago`;
+    
+    const diffInHours = Math.floor(diffInMinutes / 60);
+    if (diffInHours < 24) return `${diffInHours} hour${diffInHours > 1 ? 's' : ''} ago`;
+    
+    const diffInDays = Math.floor(diffInHours / 24);
+    return `${diffInDays} day${diffInDays > 1 ? 's' : ''} ago`;
+  };
+
+  const handleCancelRequest = async (requestId: string) => {
+    Alert.alert(
+      'Cancel Request',
+      'Are you sure you want to cancel this request?',
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Yes',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await ApiService.updateRequestStatus(requestId, 'cancelled');
+              loadRequests(); // Reload requests
+              Alert.alert('Success', 'Request cancelled successfully');
+            } catch (error) {
+              console.error('Error cancelling request:', error);
+              Alert.alert('Error', 'Failed to cancel request');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const handleStartChat = async (requestId: string) => {
+    try {
+      // Get request details to find the creator
+      const response = await ApiService.getRequest(requestId);
+      const otherUserId = response.data.request.requester._id;
+      
+      // Create or get existing chat
+      const chatResponse = await ApiService.getChatForRequest(requestId, otherUserId);
+      const chatId = chatResponse?.data?.chatId;
+      
+      if (chatId) {
+        router.push({
+          pathname: '/(tabs)/chat',
+          params: { chatId },
+        });
+      }
+    } catch (error) {
+      console.error('Error starting chat:', error);
+      Alert.alert('Error', 'Failed to start chat');
+    }
+  };
+
+  const handleViewLocation = async (requestId: string) => {
+    router.push(`/map/${requestId}`);
+  };
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -173,12 +308,18 @@ export default function RequestsScreen() {
       <View style={styles.cardActions}>
         {isSent ? (
           <>
-            <TouchableOpacity style={styles.actionButton}>
+            <TouchableOpacity 
+              style={styles.actionButton}
+              onPress={() => Alert.alert('Request Details', `Title: ${request.title}\n\nDescription: ${request.description}\n\nStatus: ${request.status}`)}
+            >
               <Ionicons name="eye" size={20} color="#007AFF" />
               <Text style={styles.actionButtonText}>View Details</Text>
             </TouchableOpacity>
             {request.status === 'active' && (
-              <TouchableOpacity style={[styles.actionButton, styles.dangerButton]}>
+              <TouchableOpacity 
+                style={[styles.actionButton, styles.dangerButton]}
+                onPress={() => handleCancelRequest(request.id)}
+              >
                 <Ionicons name="close" size={20} color="#FF3B30" />
                 <Text style={[styles.actionButtonText, { color: '#FF3B30' }]}>Cancel</Text>
               </TouchableOpacity>
@@ -186,11 +327,17 @@ export default function RequestsScreen() {
           </>
         ) : (
           <>
-            <TouchableOpacity style={styles.actionButton}>
+            <TouchableOpacity 
+              style={styles.actionButton}
+              onPress={() => handleStartChat(request.id)}
+            >
               <Ionicons name="chatbubble" size={20} color="#007AFF" />
               <Text style={styles.actionButtonText}>Chat</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.actionButton, styles.primaryButton]}>
+            <TouchableOpacity 
+              style={[styles.actionButton, styles.primaryButton]}
+              onPress={() => handleViewLocation(request.id)}
+            >
               <Ionicons name="location" size={20} color="white" />
               <Text style={[styles.actionButtonText, { color: 'white' }]}>View Location</Text>
             </TouchableOpacity>
@@ -235,29 +382,38 @@ export default function RequestsScreen() {
       </View>
 
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.requestsList}>
-          {activeTab === 'sent'
-            ? sentRequests.map(request => renderRequestCard(request, true))
-            : receivedRequests.map(request => renderRequestCard(request, false))}
-        </View>
-
-        {((activeTab === 'sent' && sentRequests.length === 0) ||
-          (activeTab === 'received' && receivedRequests.length === 0)) && (
-          <View style={styles.emptyState}>
-            <Ionicons
-              name={activeTab === 'sent' ? 'send' : 'inbox'}
-              size={64}
-              color="#C7C7CC"
-            />
-            <Text style={styles.emptyStateTitle}>
-              No {activeTab} requests
-            </Text>
-            <Text style={styles.emptyStateText}>
-              {activeTab === 'sent'
-                ? 'Create your first request to connect with nearby people'
-                : 'Accept requests from nearby users to help them out'}
-            </Text>
+        {loading ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#8360c3" />
+            <Text style={styles.loadingText}>Loading requests...</Text>
           </View>
+        ) : (
+          <>
+            <View style={styles.requestsList}>
+              {activeTab === 'sent'
+                ? sentRequests.map(request => renderRequestCard(request, true))
+                : receivedRequests.map(request => renderRequestCard(request, false))}
+            </View>
+
+            {((activeTab === 'sent' && sentRequests.length === 0) ||
+              (activeTab === 'received' && receivedRequests.length === 0)) && (
+              <View style={styles.emptyState}>
+                <Ionicons
+                  name={activeTab === 'sent' ? 'send' : 'mail'}
+                  size={64}
+                  color="#C7C7CC"
+                />
+                <Text style={styles.emptyStateTitle}>
+                  No {activeTab} requests
+                </Text>
+                <Text style={styles.emptyStateText}>
+                  {activeTab === 'sent'
+                    ? 'Create your first request to connect with nearby people'
+                    : 'Accept requests from nearby users to help them out'}
+                </Text>
+              </View>
+            )}
+          </>
         )}
       </ScrollView>
     </View>
@@ -440,5 +596,14 @@ const styles = StyleSheet.create({
     color: '#8E8E93',
     textAlign: 'center',
     lineHeight: 22,
+  },
+  loadingContainer: {
+    alignItems: 'center',
+    paddingVertical: 60,
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: '#8E8E93',
   },
 });

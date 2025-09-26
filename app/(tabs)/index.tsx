@@ -13,6 +13,9 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { StatusBar } from 'expo-status-bar';
+import { useAuth } from '@/contexts/AuthContext';
+import ApiService from '@/services/api';
+import SocketService from '@/services/socket';
 
 const { width, height } = Dimensions.get('window');
 
@@ -31,75 +34,154 @@ interface Request {
 }
 
 export default function HomeScreen() {
-  const [requests, setRequests] = useState<Request[]>([
-    {
-      id: '1',
-      title: 'Need help with flat tire',
-      description: 'My car has a flat tire and I need assistance. I have the spare but could use help changing it.',
-      type: 'help',
-      distance: 0.3,
-      timeAgo: '5 min ago',
-      userAge: 28,
-      userGender: 'female',
-      acceptedBy: 0,
-      maxAcceptors: 2,
-      status: 'active',
-    },
-    {
-      id: '2',
-      title: 'Medical Emergency',
-      description: 'Need immediate assistance - someone collapsed at the park',
-      type: 'emergency',
-      distance: 0.8,
-      timeAgo: '2 min ago',
-      userAge: 35,
-      userGender: 'male',
-      acceptedBy: 1,
-      maxAcceptors: 3,
-      status: 'accepted',
-    },
-    {
-      id: '3',
-      title: 'Looking for workout partner',
-      description: 'Anyone want to join me for a morning run? Meeting at Central Park entrance.',
-      type: 'social',
-      distance: 1.2,
-      timeAgo: '15 min ago',
-      userAge: 24,
-      userGender: 'male',
-      acceptedBy: 2,
-      maxAcceptors: 4,
-      status: 'active',
-    },
-  ]);
-
+  const [requests, setRequests] = useState<Request[]>([]);
   const [location, setLocation] = useState<Location.LocationObject | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+
+  const { user, isAuthenticated } = useAuth();
 
   useEffect(() => {
-    getLocationAsync();
-  }, []);
+    if (isAuthenticated && !location) {
+      getLocationAsync();
+    }
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (location && isAuthenticated && requests.length === 0) {
+      loadNearbyRequests();
+    }
+  }, [location, isAuthenticated]); // Only load initially when we get location
+
+  // Real-time socket listeners for new requests
+  useEffect(() => {
+    if (user && location) {
+      // Listen for new nearby requests
+      SocketService.on('newNearbyRequest', (requestData: any) => {
+        console.log('New nearby request received:', requestData);
+
+        // Check if request is within user's search radius
+        const distance = calculateDistance(location, {
+          coordinates: [requestData.longitude, requestData.latitude]
+        });
+
+        if (distance <= (user.settings?.searchRadius || 5)) {
+          // Transform and add to local state
+          const transformedRequest: Request = {
+            id: requestData.id,
+            title: requestData.title,
+            description: requestData.description,
+            type: requestData.type,
+            distance: distance,
+            timeAgo: 'Just now',
+            userAge: requestData.requester.age,
+            userGender: requestData.requester.gender,
+            acceptedBy: requestData.acceptedCount || 0,
+            maxAcceptors: requestData.maxAcceptors,
+            status: 'active',
+          };
+
+          setRequests(prev => [transformedRequest, ...prev]);
+        }
+      });
+
+      // Listen for request status updates
+      SocketService.on('requestStatusUpdate', (data: any) => {
+        console.log('Request status updated:', data);
+
+        setRequests(prev =>
+          prev.map(req =>
+            req.id === data.requestId
+              ? { ...req, status: data.status, acceptedBy: data.acceptedCount || req.acceptedBy }
+              : req
+          )
+        );
+      });
+
+      return () => {
+        SocketService.off('newNearbyRequest');
+        SocketService.off('requestStatusUpdate');
+      };
+    }
+  }, [user, location]);
 
   const getLocationAsync = async () => {
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission denied', 'Location permission is required to find nearby requests');
-      return;
-    }
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission denied', 'Location permission is required to find nearby requests');
+        return;
+      }
 
-    const location = await Location.getCurrentPositionAsync({});
-    setLocation(location);
+      const locationResult = await Location.getCurrentPositionAsync({});
+      setLocation(locationResult);
+
+      // Update user location in backend
+      await ApiService.updateUserLocation({
+        coordinates: [locationResult.coords.longitude, locationResult.coords.latitude],
+        address: 'Current Location'
+      });
+    } catch (error) {
+      console.error('Error getting location:', error);
+      Alert.alert('Error', 'Failed to get your location');
+    }
+  };
+
+  const loadNearbyRequests = async () => {
+    try {
+      setIsLoading(true);
+      const response = await ApiService.getNearbyRequests({ radius: 5, limit: 20 });
+      
+      if (response?.status === 'success' && response?.data?.requests) {
+        // Transform backend data to match frontend interface
+        const transformedRequests = response.data.requests.map((req: any) => ({
+          id: req._id,
+          title: req.title,
+          description: req.description,
+          type: req.type,
+          distance: calculateDistance(location, req.location),
+          timeAgo: req.timeAgo,
+          userAge: req.requester.age,
+          userGender: req.requester.gender,
+          acceptedBy: req.acceptedCount,
+          maxAcceptors: req.maxAcceptors,
+          status: req.status,
+        }));
+        
+        setRequests(transformedRequests);
+      }
+    } catch (error) {
+      console.error('Error loading requests:', error);
+      Alert.alert('Error', 'Failed to load nearby requests');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const calculateDistance = (userLocation: Location.LocationObject | null, requestLocation: any) => {
+    if (!userLocation || !requestLocation.coordinates) return 0;
+    
+    const R = 6371; // Earth's radius in km
+    const dLat = (requestLocation.coordinates[1] - userLocation.coords.latitude) * Math.PI / 180;
+    const dLon = (requestLocation.coordinates[0] - userLocation.coords.longitude) * Math.PI / 180;
+    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
+              Math.cos(userLocation.coords.latitude * Math.PI / 180) * Math.cos(requestLocation.coordinates[1] * Math.PI / 180) *
+              Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return Math.round((R * c) * 10) / 10; // Round to 1 decimal place
   };
 
   const onRefresh = React.useCallback(() => {
     setRefreshing(true);
-    // Simulate API call
-    setTimeout(() => {
-      setRefreshing(false);
-    }, 2000);
-  }, []);
+    loadNearbyRequests().finally(() => setRefreshing(false));
+  }, [location]);
 
-  const handleAcceptRequest = (requestId: string) => {
+  const handleAcceptRequest = async (requestId: string) => {
+    const request = requests.find(r => r.id === requestId);
+    if (request?.status === 'accepted') {
+      return; // Already accepted, do nothing
+    }
+
     Alert.alert(
       'Accept Request',
       'Are you sure you want to accept this request? You will share your location with the requester.',
@@ -107,15 +189,33 @@ export default function HomeScreen() {
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Accept',
-          onPress: () => {
-            setRequests(prev =>
-              prev.map(req =>
-                req.id === requestId
-                  ? { ...req, acceptedBy: req.acceptedBy + 1, status: 'accepted' as const }
-                  : req
-              )
-            );
-            Alert.alert('Success', 'You have accepted the request. Opening chat...');
+          onPress: async () => {
+            try {
+              const response = await ApiService.acceptRequest(requestId, 'I can help with this!');
+              
+              if (response.status === 'success') {
+                // Update local state
+                setRequests(prev =>
+                  prev.map(req =>
+                    req.id === requestId
+                      ? { ...req, acceptedBy: req.acceptedBy + 1, status: 'accepted' as const }
+                      : req
+                  )
+                );
+                
+                Alert.alert('Success', 'You have accepted the request!');
+                
+                // Emit socket event for real-time updates
+                SocketService.updateRequestStatus({
+                  requestId,
+                  status: 'accepted',
+                  userId: user?._id
+                });
+              }
+            } catch (error) {
+              console.error('Error accepting request:', error);
+              Alert.alert('Error', 'Failed to accept request. Please try again.');
+            }
           },
         },
       ]
