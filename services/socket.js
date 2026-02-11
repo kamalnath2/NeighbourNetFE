@@ -12,7 +12,7 @@ class SocketService {
       return;
     }
 
-    this.socket = io('http://192.168.1.6:3000', {
+    this.socket = io('http://10.155.134.84:3000', {
       transports: ['websocket'],
       timeout: 20000,
     });

@@ -128,10 +128,14 @@ export default function HomeScreen() {
   };
 
   const loadNearbyRequests = async () => {
+    if (!location) return;
     try {
       setIsLoading(true);
-      const response = await ApiService.getNearbyRequests({ radius: 5, limit: 20 });
-      
+      const response = await ApiService.getNearbyRequests({
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
+      radius: 5 // km
+    });
       if (response?.status === 'success' && response?.data?.requests) {
         // Transform backend data to match frontend interface
         const transformedRequests = response.data.requests.map((req: any) => ({

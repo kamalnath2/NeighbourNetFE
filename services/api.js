@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Use your computer's IP address instead of localhost for React Native
 // You can find your IP by running 'ipconfig' in terminal
-const API_BASE_URL = 'http://192.168.1.6:3000/api'; // Replace with your actual IP
+const API_BASE_URL = 'http://10.155.134.84:3000/api'; // Replace with your actual IP
 
 class ApiService {
   constructor() {
@@ -53,6 +53,7 @@ class ApiService {
 
     try {
       const response = await fetch(url, config);
+      console.log(`API Response from ${url}:`, response);
       
       // Check if response is JSON
       const contentType = response.headers.get('content-type');
@@ -98,7 +99,7 @@ class ApiService {
     if (response.token) {
       await this.setAuthToken(response.token);
     }
-
+    console.log("Login response:", response);
     return response;
   }
 
